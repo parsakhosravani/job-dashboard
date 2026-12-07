@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Job Applications</title>
+<style>
+:root{--bg:#f7f7f5;--panel:#fff;--fg:#1d1d1b;--muted:#6b6b66;--line:#e4e3df;--ready:#3d5a80;--applied:#b7791f;--closed:#8a8a84;--human:#805ad5;--err:#c53030;--ok:#2f855a}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--panel:#1f1f1d;--fg:#ecebe7;--muted:#9c9b95;--line:#33332f;--ready:#7aa2d6;--applied:#e0a84a;--closed:#77776f;--human:#b39ae8;--err:#f07171;--ok:#5fc58f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:28px 16px 48px}
+h1{font-size:26px;font-weight:600;margin:0}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.sub{color:var(--muted);margin:4px 0 22px}
+.gate{max-width:380px;display:flex;flex-direction:column;gap:10px;margin-top:20px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+input{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font:inherit}
+button,.btn{font:inherit;font-size:13px;padding:7px 12px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block}
+button.primary{background:var(--fg);color:var(--bg);border-color:var(--fg);padding:10px 12px}
+button.link{border:0;background:none;color:var(--muted);padding:0;text-decoration:underline}
+.msg{font-size:13px;min-height:1em;margin:0}.msg.err{color:var(--err)}.msg.ok{color:var(--ok)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:18px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;transition:border-color .15s;text-align:left}
+.tile.on{border-color:var(--fg)}
+.tile .n{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile .l{color:var(--muted);font-size:13px}
+.bar{display:flex;gap:8px;margin-bottom:12px}.bar input{flex:1}
+.list{display:flex;flex-direction:column;gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:grid;grid-template-columns:1fr auto;gap:4px 12px}
+.co{font-weight:600}
+.role a{color:inherit}
+.meta{color:var(--muted);font-size:13px}
+.actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.pill{align-self:start;justify-self:end;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.s-ready{color:var(--ready)}.s-applied{color:var(--applied)}.s-closed{color:var(--closed)}.s-needs{color:var(--human)}
+.bot{grid-column:1/-1;font-size:13px;color:var(--human)}
+details{grid-column:1/-1;font-size:13px;color:var(--muted)}
+.empty{color:var(--muted);text-align:center;padding:30px}
+footer{color:var(--muted);font-size:12px;margin-top:24px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><h1>Job applications</h1><button id="lock" class="link" hidden>Lock</button></div>
+  <p class="sub" id="sub">Your data stays in your private GitHub repo. This page reads it with your token, which is encrypted with your PIN and kept only in this browser.</p>
+
+  <section id="setup" class="gate" hidden>
+    <label>GitHub token (fine-grained, Contents: read-only, job-apply-bot only)<input id="token" type="password" autocomplete="off"></label>
+    <label>Repository<input id="repo" value="parsakhosravani/job-apply-bot"></label>
+    <label>Create a PIN (6+ digits)<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password"></label>
+    <label>Repeat PIN<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password"></label>
+    <button id="save" class="primary">Save and unlock</button>
+    <p id="setupMsg" class="msg"></p>
+  </section>
+
+  <section id="locked" class="gate" hidden>
+    <label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="current-password"></label>
+    <button id="unlock" class="primary">Unlock</button>
+    <p id="lockMsg" class="msg"></p>
+    <button id="reset" class="link">Forgot PIN? Reset setup</button>
+  </section>
+
+  <section id="app" hidden>
+    <section class="tiles" id="tiles"></section>
+    <div class="bar"><input id="q" placeholder="Search company, role or city" aria-label="Search"></div>
+    <p id="appMsg" class="msg"></p>
+    <section class="list" id="list"></section>
+    <footer>"Applied" ticks are saved in this browser only. Apply with the browser extension: it fills the form, you check it and press Submit.</footer>
+  </section>
+</main>
+<script>
+// ---------- PIN encryption for the token (PBKDF2 → AES-GCM), same as the extension ----------
+const enc=new TextEncoder(),dec=new TextDecoder();
+const b64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function deriveKey(pin,salt){
+  const base=await crypto.subtle.importKey("raw",enc.encode(pin),"PBKDF2",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+}
+async function encryptSecret(pin,text){
+  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},await deriveKey(pin,salt),enc.encode(text));
+  return {salt:b64(salt),iv:b64(iv),ct:b64(ct)};
+}
+async function decryptSecret(pin,box){
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(box.iv)},await deriveKey(pin,unb64(box.salt)),unb64(box.ct));
+  return dec.decode(pt);
+}
+
+// ---------- storage: encrypted token in localStorage, plain token only for this tab session ----------
+const P="jobdash:";
+const lget=k=>{try{return JSON.parse(localStorage.getItem(P+k))}catch{return null}};
+const lset=(k,v)=>localStorage.setItem(P+k,JSON.stringify(v));
+const $=id=>document.getElementById(id);
+const show=id=>["setup","locked","app"].forEach(s=>$(s).hidden=s!==id);
+const msg=(id,t,k="")=>{$(id).textContent=t;$(id).className="msg "+k};
+const el=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!=null)e.textContent=txt;return e};
+
+let token=null,repo=null,jobs=[],bot={},filter="Ready to apply";
+
+async function gh(path,raw=false){
+  const r=await fetch(`https://api.github.com/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=main`,{
+    headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github.raw+json","X-GitHub-Api-Version":"2022-11-28"},cache:"no-store"});
+  if(r.status===401||r.status===403)throw new Error("GitHub refused the token. Check it can read the repo.");
+  if(r.status===404&&path==="results.json")return [];
+  if(!r.ok)throw new Error(`Couldn't load ${path} (${r.status}).`);
+  return raw?r.blob():r.json();
+}
+
+$("save").onclick=async()=>{
+  const t=$("token").value.trim(),p1=$("pin1").value,p2=$("pin2").value,rp=$("repo").value.trim();
+  if(!t)return msg("setupMsg","Paste your GitHub token.","err");
+  if(!/^\d{6,}$/.test(p1))return msg("setupMsg","PIN must be at least 6 digits.","err");
+  if(p1!==p2)return msg("setupMsg","PINs don't match.","err");
+  token=t;repo=rp;
+  try{await gh("jobs.json")}catch(e){token=null;return msg("setupMsg",e.message,"err")}
+  lset("box",await encryptSecret(p1,t));lset("repo",rp);lset("fails",0);
+  sessionStorage.setItem(P+"token",t);start();
+};
+$("unlock").onclick=async()=>{
+  const fails=lget("fails")||0,until=lget("lockedUntil")||0;
+  if(Date.now()<until)return msg("lockMsg",`Too many attempts. Try again in ${Math.ceil((until-Date.now())/60000)} min.`,"err");
+  try{
+    const t=await decryptSecret($("pin").value,lget("box"));
+    lset("fails",0);sessionStorage.setItem(P+"token",t);start();
+  }catch{
+    const f=fails+1;lset("fails",f);lset("lockedUntil",f>=5?Date.now()+5*60000:0);
+    msg("lockMsg",f>=5?"Locked for 5 minutes.":`Wrong PIN (${5-f} tries left).`,"err");
+  }
+};
+$("pin").addEventListener("keydown",e=>e.key==="Enter"&&$("unlock").click());
+$("lock").onclick=()=>{sessionStorage.removeItem(P+"token");token=null;$("lock").hidden=true;show("locked")};
+$("reset").onclick=()=>{if(confirm("Remove the saved token and PIN from this browser?")){Object.keys(localStorage).filter(k=>k.startsWith(P)).forEach(k=>localStorage.removeItem(k));sessionStorage.removeItem(P+"token");show("setup")}};
+
+// ---------- dashboard ----------
+const applied=()=>lget("applied")||{};
+const statusOf=j=>j.status==="Closed"?"Closed":applied()[j.id]?"Applied":"Ready to apply";
+const cls=s=>"s-"+s.toLowerCase().split(" ")[0];
+const TILES=["Ready to apply","Applied","Needs you","Closed"];
+const inTile=(j,t)=>t==="Needs you"?(bot[j.id]&&bot[j.id].status!=="applied"&&statusOf(j)==="Ready to apply"):statusOf(j)===t;
+
+async function openPdf(path,btn){
+  btn.disabled=true;
+  try{
+    const u=URL.createObjectURL(new Blob([await gh(path,true)],{type:"application/pdf"}));
+    if(!window.open(u,"_blank")){const a=el("a",null,"Open "+path.split("/").pop());a.href=u;a.target="_blank";$("appMsg").textContent="";$("appMsg").appendChild(a)}
+  }catch(e){msg("appMsg",e.message,"err")}
+  btn.disabled=false;
+}
+
+function render(){
+  const t=$("tiles");t.textContent="";
+  TILES.forEach(s=>{
+    const d=el("button","tile"+(filter===s?" on":""));
+    d.appendChild(el("div","n "+cls(s),String(jobs.filter(j=>inTile(j,s)).length)));
+    d.appendChild(el("div","l",s));
+    d.onclick=()=>{filter=filter===s?null:s;render()};
+    t.appendChild(d);
+  });
+  const q=$("q").value.toLowerCase();
+  const order={"Ready to apply":0,"Applied":1,"Closed":2};
+  const shown=jobs.filter(j=>(!filter||inTile(j,filter))&&(!q||`${j.company} ${j.role} ${j.city} ${j.country}`.toLowerCase().includes(q)))
+    .sort((a,b)=>order[statusOf(a)]-order[statusOf(b)]||String(b.firstSeen||"").localeCompare(String(a.firstSeen||"")));
+  const list=$("list");list.textContent="";
+  if(!shown.length){list.appendChild(el("div","empty","Nothing here."));return}
+  shown.forEach(j=>{
+    const st=statusOf(j),c=el("article","card"),left=el("div");
+    left.appendChild(el("div","co",j.company));
+    const role=el("div","role"),a=el("a",null,j.role||j.id);a.href=j.postingUrl||j.url;a.target="_blank";a.rel="noopener noreferrer";role.appendChild(a);left.appendChild(role);
+    left.appendChild(el("div","meta",[[j.city,j.country].filter(Boolean).join(", "),j.visa,j.relocation,j.firstSeen&&"found "+String(j.firstSeen).slice(0,10)].filter(Boolean).join(" · ")));
+    if(j.salary)left.appendChild(el("div","meta","Salary to ask: "+j.salary));
+    c.appendChild(left);
+    c.appendChild(el("span","pill "+cls(st),st+(st==="Applied"?" "+applied()[j.id]:"")));
+    const b=bot[j.id];
+    if(b&&b.status!=="applied"&&st==="Ready to apply")c.appendChild(el("div","bot",`Bot (${String(b.at).slice(0,10)}): ${b.status==="needs-human"?"needs you":b.status} — ${String(b.reason||"").split("\n")[0].slice(0,120)}`));
+    if(j.why){const d=el("details");d.appendChild(el("summary",null,"Why this job (used in forms)"));d.appendChild(el("p",null,j.why));c.appendChild(d)}
+    const act=el("div","actions");
+    if(st!=="Closed"){const ap=el("a","btn","Open application");ap.href=j.url;ap.target="_blank";ap.rel="noopener noreferrer";act.appendChild(ap)}
+    if(j.cv){const x=el("button",null,"CV");x.onclick=()=>openPdf(j.cv,x);act.appendChild(x)}
+    if(j.coverLetter){const x=el("button",null,"Cover letter");x.onclick=()=>openPdf(j.coverLetter,x);act.appendChild(x)}
+    if(st!=="Closed"){const m=el("button",null,st==="Applied"?"Undo applied":"I applied");m.onclick=()=>{const ap=applied();if(ap[j.id])delete ap[j.id];else ap[j.id]=new Date().toISOString().slice(0,10);lset("applied",ap);render()};act.appendChild(m)}
+    c.appendChild(act);
+    list.appendChild(c);
+  });
+}
+$("q").addEventListener("input",render);
+
+async function start(){
+  token=sessionStorage.getItem(P+"token");repo=lget("repo");
+  if(!token||!repo)return show(lget("box")?"locked":"setup");
+  $("lock").hidden=false;show("app");msg("appMsg","Loading your jobs…");
+  try{
+    const [j,r]=await Promise.all([gh("jobs.json"),gh("results.json")]);
+    jobs=j;bot=Object.fromEntries((r||[]).map(x=>[x.id,x]));
+  }catch(e){return msg("appMsg",e.message,"err")}
+  const open=jobs.filter(j=>j.status!=="Closed").length;
+  $("sub").textContent=`${open} open · ${jobs.length} tracked · newest found ${String(jobs.map(j=>j.firstSeen||"").sort().pop()||"—").slice(0,10)}`;
+  msg("appMsg","");render();
+}
+start();
+</script>
+</body>
+</html>
